@@ -20,6 +20,19 @@ jobs:
           outputs: |
             dist/snake.svg?color_snake=#e06c5f&color_dots=#161616,#444444,#777777,#aaaaaa,#eeeeee
 
+      - name: terminal style
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "dist/snake.svg"
+          s = open(p).read()
+          x, y, w, h = map(int, re.search(r'viewBox="([^"]+)"', s).group(1).split())
+          s = re.sub(r'\b(r[xy])="[^"]*"', r'\1="0"', s)
+          frame = f'<rect x="{x+1}" y="{y+1}" width="{w-2}" height="{h-2}" fill="#0d0d0d" stroke="#555" stroke-width="2"/>'
+          s = s.replace("</style>", "</style>" + frame, 1)
+          open(p, "w").write(s)
+          PY
+
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
