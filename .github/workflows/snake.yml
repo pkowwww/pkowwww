@@ -33,6 +33,39 @@ jobs:
           open(p, "w").write(s)
           PY
 
+      - name: stats bar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          q = """query($u:String!){user(login:$u){
+            repositories(first:100,ownerAffiliations:OWNER,isFork:false,privacy:PUBLIC,
+              orderBy:{field:STARGAZERS,direction:DESC}){totalCount nodes{stargazerCount}}
+            pullRequests{totalCount} issues{totalCount}
+            contributionsCollection{totalCommitContributions}}}"""
+          body = json.dumps({"query": q, "variables": {"u": os.environ["GITHUB_REPOSITORY_OWNER"]}})
+          req = urllib.request.Request("https://api.github.com/graphql", body.encode(),
+                                       {"Authorization": "bearer " + os.environ["GH_TOKEN"]})
+          u = json.load(urllib.request.urlopen(req))["data"]["user"]
+          items = [
+              ("stars", sum(r["stargazerCount"] for r in u["repositories"]["nodes"])),
+              ("prs", u["pullRequests"]["totalCount"]),
+              ("issues", u["issues"]["totalCount"]),
+              ("repos", u["repositories"]["totalCount"]),
+              ("commits/year", u["contributionsCollection"]["totalCommitContributions"]),
+          ]
+          cells = "".join(
+              f'<text x="{120 + i * 240}" y="29" text-anchor="middle">'
+              f'<tspan fill="#888">{k} </tspan><tspan fill="#eee">{v}</tspan></text>'
+              for i, (k, v) in enumerate(items))
+          svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 46" width="1200" height="46" '
+                 'font-family="monospace" font-size="16">'
+                 '<rect x="1" y="1" width="1198" height="44" fill="#0d0d0d" stroke="#555" stroke-width="2"/>'
+                 + cells + '</svg>')
+          open("dist/stats.svg", "w").write(svg)
+          PY
+
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,6 +74,6 @@ jobs:
           git init -q -b output --object-format=sha256
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add snake.svg
+          git add snake.svg stats.svg
           git commit -qm "update snake"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" output
