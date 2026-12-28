@@ -19,28 +19,39 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import json, os, urllib.request
-
+          import json, os, re, urllib.request
+          
           token = os.environ["GH_TOKEN"]
           owner = os.environ["GITHUB_REPOSITORY_OWNER"]
           H = {"Authorization": "bearer " + token,
                "Accept": "application/vnd.github+json",
                "User-Agent": "stack-bot"}
-
+          
           def get(url):
-              return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=H)))
-
-          repos = get(f"https://api.github.com/users/{owner}/repos?per_page=100&sort=pushed")
+              resp = urllib.request.urlopen(urllib.request.Request(url, headers=H))
+              return json.load(resp), resp.headers
+          
+          def get_all(url):
+              items, url = [], url + ("&" if "?" in url else "?") + "per_page=100"
+              while url:
+                  data, hdrs = get(url)
+                  items += data
+                  m = re.search(r'<([^>]+)>;\s*rel="next"', hdrs.get("Link") or "")
+                  url = m.group(1) if m else None
+              return items
+          
+          repos = get_all(f"https://api.github.com/users/{owner}/repos?sort=pushed")
           langs = {}
           for r in repos:
-              if r.get("fork"):
+              if r.get("fork") or r.get("archived"):
                   continue
-              for k, v in get(r["languages_url"]).items():
+              data, _ = get(r["languages_url"])
+              for k, v in data.items():
                   langs[k] = langs.get(k, 0) + v
-
+          
           top = sorted(langs.items(), key=lambda kv: -kv[1])
           total = sum(langs.values()) or 1
-
+          
           colors = {
               "Python": "#3572A5", "TypeScript": "#3178c6", "JavaScript": "#f1e05a",
               "Rust": "#dea584", "C": "#555555", "C++": "#f34b7d", "C#": "#178600",
@@ -50,43 +61,57 @@ jobs:
               "Lua": "#000080", "Nix": "#7e7eff", "Slint": "#068ABF",
               "Vim Script": "#199f4b", "Makefile": "#427819", "Dockerfile": "#384d54",
               "Astro": "#ff5a03", "GLSL": "#5686a5", "Markdown": "#083fa1",
+              "PHP": "#4F5D95", "Ruby": "#701516", "Swift": "#F05138",
+              "Dart": "#00B4AB", "Elixir": "#9B7BA6", "Haskell": "#8f7ac1",
+              "OCaml": "#ef7a08", "R": "#198CE7", "Scala": "#c22d40",
+              "Jupyter Notebook": "#DA5B0B", "TeX": "#3D6117", "Yacc": "#4B6C4B",
+              "Objective-C": "#438eff", "Solidity": "#AA6746", "Perl": "#0298c3",
           }
-
+          
+          def color(name):
+              if name in colors:
+                  return colors[name]
+              h = 0
+              for ch in name:
+                  h = (h * 131 + ord(ch)) % 360
+              return f"hsl({h},45%,55%)"
+          
           W, HGT = 1200, 60
+          N = 8  # сколько языков показываем и в легенде, и в баре
+          shown = top[:N]
+          other = sum(v for _, v in top[N:])
+          
           parts = [
               f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {HGT}" width="{W}" height="{HGT}" font-family="monospace" font-size="16">',
               f'<rect x="1" y="1" width="{W-2}" height="{HGT-2}" fill="#0d0d0d" stroke="#555" stroke-width="2"/>',
           ]
-
+          
           def fmt(n):
               n = float(n)
               for u in ("B", "KB", "MB", "GB"):
                   if n < 1024 or u == "GB":
                       return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
                   n /= 1024.0
-
+          
           txt = ['<text x="24" y="27">']
           seg, x = [], 24.0
           BAR_W, BAR_Y, BAR_H = W - 48, 40, 8
-          for i, (name, size) in enumerate(top[:10]):
+          entries = shown + ([("Other", other)] if other > 0 else [])
+          for i, (name, size) in enumerate(entries):
               pct = size * 100.0 / total
-              if i < 8:
-                  if i:
-                      txt.append('<tspan fill="#555"> ·</tspan>')
-                  txt.append(f'<tspan fill="#eee"> {name}</tspan>')
-                  txt.append(f'<tspan fill="#888"> {pct:.0f}%</tspan>')
-              w = max(size * BAR_W / total, 0.0)
-              c = colors.get(name, "#777777")
-              seg.append(f'<rect x="{x:.1f}" y="{BAR_Y}" width="{w:.1f}" height="{BAR_H}" fill="{c}"><title>{name} {pct:.1f}% · {fmt(size)}</title></rect>')
+              if i:
+                  txt.append('<tspan fill="#555"> ·</tspan>')
+              txt.append(f'<tspan fill="#eee"> {name}</tspan>')
+              txt.append(f'<tspan fill="#888"> {pct:.0f}%</tspan>')
+              w = size * BAR_W / total
+              c = "#666666" if name == "Other" else color(name)
+              seg.append(f'<rect x="{x:.1f}" y="{BAR_Y}" width="{max(w,0.5):.1f}" height="{BAR_H}" fill="{c}"><title>{name} {pct:.1f}% · {fmt(size)}</title></rect>')
               x += w
           txt.append('</text>')
           parts.append(''.join(txt))
-          total_bytes = sum(langs.values())
-          s = f"total {fmt(total_bytes)}"
-          sx = W - 24 - 9.6 * len(s)  # monospace: ~0.6em per char
-          parts.append(
-              f'<text x="{sx:.1f}" y="27">'
-              f'<tspan fill="#888">total </tspan><tspan fill="#eee">{fmt(total_bytes)}</tspan></text>')
+          s = f"total {fmt(total)}"
+          parts.append(f'<text x="{W-24}" y="27" text-anchor="end">'
+                       f'<tspan fill="#888">total </tspan><tspan fill="#eee">{fmt(total)}</tspan></text>')
           parts.append(f'<clipPath id="r"><rect x="24" y="{BAR_Y}" width="{BAR_W}" height="{BAR_H}" rx="4"/></clipPath>')
           parts.append(f'<g clip-path="url(#r)">{"".join(seg)}</g>')
           parts.append('</svg>')
@@ -106,4 +131,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add stack.svg
           git diff --cached --quiet || git commit -qm "update stack"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" output 
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" output
