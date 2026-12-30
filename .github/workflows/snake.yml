@@ -1,0 +1,223 @@
+name: stack
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: Platane/snk/svg-only@v3
+        with:
+          github_user_name: ${{ github.repository_owner }}
+          outputs: |
+            dist/snake.svg?color_snake=#ffffff&color_dots=#161616,#3a3a3a,#5c5c5c,#808080,#a8a8a8
+
+      - name: terminal style
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "dist/snake.svg"
+          s = open(p).read()
+          x, y, w, h = map(int, re.search(r'viewBox="([^"]+)"', s).group(1).split())
+          s = re.sub(r'\b(r[xy])="[^"]*"', r'\1="6"', s)
+          frame = f'<rect x="{x+1}" y="{y+1}" width="{w-2}" height="{h-2}" fill="#0d0d0d" stroke="#555" stroke-width="2"/>'
+          s = s.replace("</style>", "</style>" + frame, 1)
+          open(p, "w").write(s)
+          PY
+
+      - name: stats bar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          q = """query($u:String!){user(login:$u){
+            repositories(first:100,ownerAffiliations:OWNER,isFork:false,privacy:PUBLIC,
+              orderBy:{field:STARGAZERS,direction:DESC}){totalCount nodes{stargazerCount}}
+            pullRequests{totalCount} issues{totalCount}
+            contributionsCollection{totalCommitContributions}}}"""
+          body = json.dumps({"query": q, "variables": {"u": os.environ["GITHUB_REPOSITORY_OWNER"]}})
+          req = urllib.request.Request("https://api.github.com/graphql", body.encode(),
+                                       {"Authorization": "bearer " + os.environ["GH_TOKEN"]})
+          u = json.load(urllib.request.urlopen(req))["data"]["user"]
+          items = [
+              ("stars", sum(r["stargazerCount"] for r in u["repositories"]["nodes"])),
+              ("prs", u["pullRequests"]["totalCount"]),
+              ("issues", u["issues"]["totalCount"]),
+              ("repos", u["repositories"]["totalCount"]),
+              ("commits/year", u["contributionsCollection"]["totalCommitContributions"]),
+          ]
+          cells = "".join(
+              f'<text x="{120 + i * 240}" y="29" text-anchor="middle">'
+              f'<tspan fill="#888">{k} </tspan><tspan fill="#eee">{v}</tspan></text>'
+              for i, (k, v) in enumerate(items))
+          svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 46" width="1200" height="46" '
+                 'font-family="monospace" font-size="16">'
+                 '<rect x="1" y="1" width="1198" height="44" fill="#0d0d0d" stroke="#555" stroke-width="2"/>'
+                 + cells + '</svg>')
+          open("dist/stats.svg", "w").write(svg)
+          PY
+
+      - name: snow
+        run: |
+          python3 - <<'PY'
+          import random, re
+          rnd = random.Random(2027)
+          for name in ("snake", "stats"):
+              p = f"dist/{name}.svg"
+              s = open(p).read()
+              x, y, w, h = map(int, re.search(r'viewBox="([^"]+)"', s).group(1).split())
+              out = []
+              for _ in range(w // 30):
+                  cx, dur = x + rnd.uniform(8, w - 8), rnd.uniform(5, 11)
+                  out.append(f'<circle cx="{cx:.0f}" cy="{y-4}" r="{rnd.uniform(.7, 1.8):.1f}" fill="#fff" opacity=".45">'
+                             f'<animate attributeName="cy" values="{y-4};{y+h+4}" dur="{dur:.1f}s" begin="-{rnd.uniform(0, dur):.1f}s" repeatCount="indefinite"/></circle>')
+              if name == "snake":  # гирлянда над графиком
+                  step = w / 18
+                  for i in range(18):
+                      gx = x + i * step
+                      out.append(f'<path d="M{gx:.0f} {y+9} q{step/2:.0f} 16 {step:.0f} 0" fill="none" stroke="#666"/>'
+                                 f'<rect x="{gx+step/2-3:.0f}" y="{y+16}" width="6" height="9" rx="3" fill="#f2f2f2">'
+                                 f'<animate attributeName="opacity" values=".2;1;.2" dur="1.6s" begin="-{i % 4 * .4:.1f}s" repeatCount="indefinite"/></rect>')
+              d = f"M{x} {y}h{w}v5"
+              for k in range(w, 0, -40):
+                  a = x + k
+                  d += f" Q{a-10} {y+rnd.randint(7, 12)} {a-20} {y+6} T{max(a-40, x)} {y+5}"
+              out.append(f'<path d="{d}Z" fill="#e8e8e8"/>')
+              i = s.rindex("</svg>")
+              open(p, "w").write(s[:i] + "".join(out) + s[i:])
+          PY
+
+      - name: stack bar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, random, re, urllib.request
+
+          token = os.environ["GH_TOKEN"]
+          owner = os.environ["GITHUB_REPOSITORY_OWNER"]
+          H = {"Authorization": "bearer " + token,
+               "Accept": "application/vnd.github+json",
+               "User-Agent": "stack-bot"}
+
+          def get(url):
+              resp = urllib.request.urlopen(urllib.request.Request(url, headers=H))
+              return json.load(resp), resp.headers
+
+          def get_all(url):
+              items, url = [], url + ("&" if "?" in url else "?") + "per_page=100"
+              while url:
+                  data, hdrs = get(url)
+                  items += data
+                  m = re.search(r'<([^>]+)>;\s*rel="next"', hdrs.get("Link") or "")
+                  url = m.group(1) if m else None
+              return items
+
+          repos = get_all(f"https://api.github.com/users/{owner}/repos?sort=pushed")
+          langs = {}
+          for r in repos:
+              if r.get("fork") or r.get("archived"):
+                  continue
+              data, _ = get(r["languages_url"])
+              for k, v in data.items():
+                  langs[k] = langs.get(k, 0) + v
+
+          top = sorted(langs.items(), key=lambda kv: -kv[1])
+          total = sum(langs.values()) or 1
+
+          # оттенки снега: от самого крупного языка к мелким, последний для Other
+          SHADES = ["#ffffff", "#d6d6d6", "#b0b0b0", "#8f8f8f",
+                    "#767676", "#626262", "#515151", "#434343"]
+          OTHER = "#333333"
+
+          W, HGT = 1200, 96
+          N = 8  # языков в легенде и баре; остальное — Other
+          shown = top[:N]
+          other = sum(v for _, v in top[N:])
+          rnd = random.Random(2027)  # одинаковый снег каждый запуск, без лишних коммитов
+
+          parts = [
+              f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {HGT}" width="{W}" height="{HGT}" font-family="monospace" font-size="16">',
+              f'<rect x="1" y="1" width="{W-2}" height="{HGT-2}" fill="#0d0d0d" stroke="#555" stroke-width="2"/>',
+          ]
+
+          # падающий снег (позади текста)
+          for _ in range(45):
+              cx, r = rnd.uniform(10, W - 10), rnd.uniform(0.8, 2.2)
+              dur = rnd.uniform(5, 11)
+              parts.append(f'<circle cx="{cx:.0f}" cy="-4" r="{r:.1f}" fill="#fff" opacity="0.45">'
+                           f'<animate attributeName="cy" values="-4;{HGT+4}" dur="{dur:.1f}s" begin="-{rnd.uniform(0, dur):.1f}s" repeatCount="indefinite"/></circle>')
+
+          def fmt(n):
+              n = float(n)
+              for u in ("B", "KB", "MB", "GB"):
+                  if n < 1024 or u == "GB":
+                      return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
+                  n /= 1024.0
+
+          legend = []  # (plain, svg) — plain нужен для подсчёта ширины
+          seg, x = [], 24.0
+          BAR_W, BAR_Y, BAR_H = W - 48, 72, 10
+          entries = shown + ([("Other", other)] if other > 0 else [])
+          for i, (name, size) in enumerate(entries):
+              pct = size * 100.0 / total
+              if i:
+                  legend.append(("  · ", '<tspan fill="#555"> ·</tspan>'))
+              mc = OTHER if name == "Other" else SHADES[i]
+              legend.append((f"* {name} {pct:.0f}%",
+                             f'<tspan fill="{mc}">&#10052;</tspan><tspan fill="#eee"> {name}</tspan><tspan fill="#888"> {pct:.0f}%</tspan>'))
+              w = size * BAR_W / total
+              seg.append(f'<rect x="{x:.1f}" y="{BAR_Y}" width="{max(w,0.5):.1f}" height="{BAR_H}" fill="{mc}"><title>{name} {pct:.1f}% · {fmt(size)}</title></rect>')
+              x += w
+
+          plain_len = sum(len(p) for p, _ in legend)
+          total_s = f"total {fmt(total)}"
+          avail = W - 48 - 0.6 * 16 * len(total_s)
+          fs = 16
+          if 0.6 * fs * plain_len > avail:
+              fs = max(11, int(avail / (0.6 * plain_len)))
+          parts.append(f'<text x="24" y="54" font-size="{fs}">' + "".join(s for _, s in legend) + "</text>")
+          parts.append(f'<text x="{W-24}" y="54" text-anchor="end">'
+                       f'<tspan fill="#888">total </tspan><tspan fill="#eee">{fmt(total)}</tspan></text>')
+          parts.append(f'<clipPath id="r"><rect x="24" y="{BAR_Y}" width="{BAR_W}" height="{BAR_H}" rx="5"/></clipPath>')
+          parts.append(f'<g clip-path="url(#r)">{"".join(seg)}</g>')
+
+          # гирлянда
+          for i in range(24):
+              gx = i * 50
+              parts.append(f'<path d="M{gx} 12 Q{gx+25} 30 {gx+50} 12" fill="none" stroke="#666"/>')
+              parts.append(f'<rect x="{gx+22}" y="21" width="6" height="10" rx="3" fill="#f2f2f2">'
+                           f'<animate attributeName="opacity" values="0.2;1;0.2" dur="1.6s" begin="-{i % 4 * 0.4:.1f}s" repeatCount="indefinite"/></rect>')
+
+          # сугроб на верхней кромке
+          drift = "M0 0H1200V7"
+          for k in range(1200, 0, -60):
+              drift += f" Q{k-15} {rnd.randint(9, 18)} {k-30} {rnd.randint(6, 10)} T{k-60} 7"
+          parts.append(f'<path d="{drift}Z" fill="#e8e8e8"/>')
+          parts.append('</svg>')
+          open("stack.svg", "w").write("".join(parts))
+          PY
+
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf out
+          git clone -q --depth 1 --branch output "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" out \
+            || { mkdir out && cd out && git init -q -b output --object-format=sha256; cd - >/dev/null; }
+          cp dist/snake.svg dist/stats.svg stack.svg out/
+          cd out
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add snake.svg stats.svg stack.svg
+          git diff --cached --quiet || git commit -qm "update banners"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" output
